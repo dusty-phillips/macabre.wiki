@@ -430,4 +430,92 @@ I am feeling some confidence that this can be generated cleanly. What would the 
       * otherwise, return the entire expression
       * may want to add an assignment in here, as in `x = (expression)` followed by `return x`, as that *might* make nested case expressions simpler.
 
+Just thought of one more issue, though. Consider a list of case expressions:
+
+```gleam
+  let l = [
+    case 1 {
+      1 -> "one"
+      _ -> ""
+    },
+    case 2 {
+      2 -> "two"
+      _ -> ""
+    },
+  ]
+```
+
+would need to generate something like this, noting that I had to reintroduce the `_1` and `_2` names.
+
+```python
+def main():
+    def match_it_1(value):
+        match value:
+            case 1:
+                return "one"
+            case _:
+                return ""
+
+    def match_it_2(value):
+        match value:
+            case 2:
+                return "one"
+            case _:
+                return ""
+
+    l = [match_it_1(1), match_it_2(2)]
+```
+
 ## Identifying where to insert the new function
+
+The generated function needs to go somewhere *before* the place where it is. Here are the possible situations I've identified:
+
+* If this is the first "expression as statement" (e.g. case expression in all these examples, but also inline function or scoped block) we have encountered, it must go immediately before the function-level statement we are in the middle of defining.
+* If we are already in a "expression as statement" function that contains a block (ie: collection of statements), it needs to go immediately before the block-level statement we are in the middle of defining.
+* If we are in an expression that is not a block, I am "pretty sure" we can put it before the `return` line of the resulting definition.
+
+## How to shoehorn this into the existing app
+
+This is going to require a refactor because the current expression parsing code doesn't have any context on its surroundings. It accepts a glance expression and returns a python expression. With expressions potentially arbitrarily nested, I *can't* just suddenly return a python statement.
+
+I see two broad strategies:
+* For every statement in a function, parse it twice with two different expression functions. The first time, parse it to find any top-level case/function/block definitions that need to be defined and insert the functions as new statements. The second time, parse until we encounter those functions and replace the expression with a call to any nested expressions.
+* Have the `expression` function return a tuple or record instead of a `python.expression`. The first element would be the expression we already return, and the second element would be "any statements that need to be injected before the current statement". This would have to be propagated up through other expressions and then we can convert `transform_statement` to return a list of statements instead of a single statement.
+
+Both options probably require carrying some context state forward to help with giving unique names to helper functions, but I was expecting that. I think the second option is less invasive and more future-proof, so I'm tentatively choosing that one.
+
+## Examples with fn instead of case
+
+I mentioned that blocks, fn definitions, and case were the three structures that needed to support this at the outset and then started to do my examples with the hardest of those (case). As I start implementing, I'll do the easier ones first.
+
+though blocks sound simpler, python has no analog for them so I'll start with `fn`.
+
+An `Fn` expression is defined in Glance like this:
+
+```gleam
+Fn(
+    arguments: List(FnParameter),
+    return_annotation: Option(Type),
+    body: List(Statement),
+  )
+```
+
+When transform_expression parses this, it will need to return three things:
+
+* context where "next_function_id = xx + 1" --> I'm not actually sure this is necessary because it might only get incremented when you pass it forward. But if you have two statements in a single function that redefine a variable, it's probably better to make them unique.
+* Statement with python.Function(name: "fn_def_xx", parameters (transformed arguments), body: List(python.statement)
+* I *think* the expression is just `python.Variable("fn_def_xx")`. It's not a `Call` because `fn` is used to pass an anonymous function around as a first-class function; we're just changing it to be not anonymous.
+
+##
+
+OK, I think I *finally* have a plan of attack:
+
+1. ensure the `statement` function returns a list of multiple statements instead of just one (defaulting to a list with one element)
+2. ensure the `statement` function constructs an expression context. This context will need to contain `next_function_id`
+3. pass that context to `transform_expression` and to every single function that calls `transform_expression`
+4. set up `transform_expression` to return context (next_function_id), statements, *and* expression, either as a tuple or record.
+5. make sure statements returns the `statements` from that as well as the expression, in the proper order (statements first, then expression
+6. make sure that whatever calls transform_statement handles a concat instead of a append.
+7. hook up the `Fn` expression type to fill both those arrays.
+8. write tests.
+9. deal with blocks, then case statement.
