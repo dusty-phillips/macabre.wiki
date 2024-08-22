@@ -306,3 +306,128 @@ x = match_it_2(call_some_function(arg, arg2))
 
 It might be possible to work around this by e.g. passing `locals` into the
 generated `match_it` functions, but this feels like not the right solution.
+
+So it seems that for nested cases, we need nested "wrapper" functions. We know that the "called" function is going to have a return statement in it, and since it is a statement, it could totally have a function defined immediately before it. Like this:
+
+```python
+def match_it_2(value):
+    match value:
+        case ("arm", some_var):
+            i = 3
+
+            def match_it_1(value):
+                match value:
+                    case 2:
+                        return call_one(i)
+                    case _:
+                        return call_two()
+
+            return match_it_1(some_var)
+        case ("arm2", value):
+            return call_two()
+```
+
+Indeed, even this would work:
+
+```python
+def match_it_2(value):
+    match value:
+        case ("arm", some_var):
+
+            def match_it_1(value):
+                match value:
+                    case 2:
+                        return call_one(i)  # Where does i come from?
+                    case _:
+                        return call_two()
+
+            i = 3
+            return match_it_1(some_var)
+        case ("arm2", value):
+            return call_two()
+```
+
+Note that even though `i` isn't assigned until after `match_it_1` is defined, `match_it_1` is able to access the current version of that name at the time it is *called*, so we can put it immediately after the case arm.
+
+My intuition is that something like this will work in all situations, though I haven't proven it yet. Let's look at one more example:
+
+```gleam
+  let x = case call_some_function(arg, arg2) {
+    #("arm", some_var) -> {
+      let i = 3
+      let result = case some_var {
+        2 -> call_one(i)
+        _ -> call_two()
+      }
+      result + 5
+    }
+    #("arm2", _) -> call_two()
+    _ -> panic
+  }
+```
+
+In this one, I'm assigning the result of the inner case to a value and then returning an expression that operates on that value. How would we translate this to python with the latest nested `def` insight? Seems to be pretty simple:
+
+```gleam
+def match_it_2(value):
+    match value:
+        case ("arm", some_var):
+
+            def match_it_1(value):
+                match value:
+                    case 2:
+                        return call_one(i)  # Where does i come from?
+                    case _:
+                        return call_two()
+
+            i = 3
+            result = match_it_1(some_var)
+            return result + 5
+        case ("arm2", value):
+            return call_two()
+```
+
+Even this would work:
+
+```gleam
+def match_it(value):
+    match value:
+        case ("arm", some_var):
+
+            def match_it(value):
+                match value:
+                    case 2:
+                        return call_one(i)  # Where does i come from?
+                    case _:
+                        return call_two()
+
+            i = 3
+            result = match_it(some_var)
+            return result + 5
+        case ("arm2", value):
+            return call_two()
+```
+
+The difference is: I've reused the "match_it" name for two different functions. Because the functions are always nested in this structure, we don't need to give them unique names.
+
+I am feeling some confidence that this can be generated cleanly. What would the generation steps be?
+
+* We encounter a case expression
+* We replace the entire expression with a call to a function with a known name (e.g. `__gleam_case_wrapper`) that accepts one value. The one value is the expression that was the "subjects" of the original `case`.
+  * Note: Need to account for the fact that `subjects` is a list.
+  * Might be able to get away with generating it as a tuple to Python, but the clauses need to account for that too.
+  * Or make the function accept multiple arguments.
+* We identify the nearest place to insert the new function.
+  * SEE BELOW
+* Whatever the result of the "case" expression was going to be assigned to is what the result of the simple function call is assigned to. It doesn't matter what gets nested there.
+* Transformer inserts a new function definition at the location identified.
+  * Function is named with the known name (e.g `__gleam_case_wrapper`)
+  * Accepts one argument called e.g. `__gleam_case_value`  or possibly one argument per subject (debatable)
+  * generates `match __gleam_case_value:` as the first line of the function
+  * generates the clauses for each arm
+  * a clause body is an expression. That expression is either a block (list of statements) or some other expression
+      * if it is a block, generate each statement in the block and return the result of the last one, if it is returnable (we already have logic for this with other functions)
+      * otherwise, return the entire expression
+      * may want to add an assignment in here, as in `x = (expression)` followed by `return x`, as that *might* make nested case expressions simpler.
+
+## Identifying where to insert the new function
