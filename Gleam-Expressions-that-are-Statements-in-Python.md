@@ -526,6 +526,4 @@ Steps 1 through 8 complete.
 
 Blocks are possibly weird. They're expressions, not statements. I feel like if I put a empty function before the statement that assigns to the block, there may be situations where all the locals I need are not available. But I can't come up with an example off the top of my head. The only ways I can think of to assign variables are using `let` (which is a statement) or by destructuring a case (which will be handled by the case examples I described earlier.
 
-So for now I'll try implementing it the same as a def: insert a new function before the most recent statement encountered, and call that function wherever the expression was used as a block.
-
-I have a nasty feeling this is too naive, but it's a start.
+So for now I'll try implementing it the same as a def: insert a new function before the most recent statement encountered, and call that function wherever the expression was used as a block. The primary difference is we need a call instead of a variable at the place that the expression is replaced.
