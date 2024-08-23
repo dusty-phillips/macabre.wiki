@@ -506,9 +506,7 @@ When transform_expression parses this, it will need to return three things:
 * Statement with python.Function(name: "fn_def_xx", parameters (transformed arguments), body: List(python.statement)
 * I *think* the expression is just `python.Variable("fn_def_xx")`. It's not a `Call` because `fn` is used to pass an anonymous function around as a first-class function; we're just changing it to be not anonymous.
 
-##
-
-OK, I think I *finally* have a plan of attack:
+## OK, I think I *finally* have a plan of attack:
 
 1. ensure the `statement` function returns a list of multiple statements instead of just one (defaulting to a list with one element)
 2. ensure the `statement` function constructs an expression context. This context will need to contain `next_function_id`
@@ -519,3 +517,13 @@ OK, I think I *finally* have a plan of attack:
 7. hook up the `Fn` expression type to fill both those arrays.
 8. write tests.
 9. deal with blocks, then case statement.
+
+(that went well)
+
+Steps 1 through 8 complete.
+
+## What about blocks?
+
+Blocks are possibly weird. They're expressions, not statements. I feel like if I put a empty function before the statement that assigns to the block, there may be situations where all the locals I need are not available. But I can't come up with an example off the top of my head. The only ways I can think of to assign variables are using `let` (which is a statement) or by destructuring a case (which will be handled by the case examples I described earlier.
+
+So for now I'll try implementing it the same as a def: insert a new function before the most recent statement encountered, and call that function wherever the expression was used as a block.
